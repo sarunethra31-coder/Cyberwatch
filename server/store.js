@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,11 +24,51 @@ function resolveWritableDataDir() {
 
 const DATA_DIR = resolveWritableDataDir();
 const STATE_FILE = path.join(DATA_DIR, 'workbench-state.json');
+const SECRET_FILE = path.join(DATA_DIR, '.session-secret');
+
+let cachedSecret = null;
+
+export function getSessionSecret() {
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  if (cachedSecret) return cachedSecret;
+
+  // On Vercel serverless, all containers in the project share deterministic Vercel project metadata
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    const seed =
+      process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+      process.env.VERCEL_GIT_REPO_ID ||
+      process.env.VERCEL_URL ||
+      'cyberwatch-serverless-runtime';
+    cachedSecret = crypto.createHash('sha256').update(`cyberwatch:${seed}`).digest('hex');
+    return cachedSecret;
+  }
+
+  ensureDataDir();
+  if (fs.existsSync(SECRET_FILE)) {
+    try {
+      const existing = fs.readFileSync(SECRET_FILE, 'utf8').trim();
+      if (existing.length >= 32) {
+        cachedSecret = existing;
+        return cachedSecret;
+      }
+    } catch {
+      // regenerate
+    }
+  }
+  cachedSecret = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.writeFileSync(SECRET_FILE, cachedSecret, 'utf8');
+  } catch {
+    // non-fatal
+  }
+  return cachedSecret;
+}
 
 function createInitialState() {
   return {
     users: [],
     sessions: [],
+    revokedSessionIds: [],
     projects: [],
     ingestedLogs: [],
     authorizedScope: [],
@@ -56,6 +97,7 @@ export function loadState() {
     return {
       users: Array.isArray(parsed.users) ? parsed.users : [],
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      revokedSessionIds: Array.isArray(parsed.revokedSessionIds) ? parsed.revokedSessionIds : [],
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
       ingestedLogs: Array.isArray(parsed.ingestedLogs) ? parsed.ingestedLogs : [],
       authorizedScope: Array.isArray(parsed.authorizedScope) ? parsed.authorizedScope : [],
@@ -79,6 +121,11 @@ export function saveState(state) {
 
 export function seedDefaultScopeForUser(user) {
   const state = loadState();
+  const hasProtected = state.authorizedScope.some(
+    (s) => s.userId === user.id && s.protected
+  );
+  if (hasProtected) return;
+
   const now = new Date().toISOString();
   state.authorizedScope.push(
     {
@@ -107,6 +154,24 @@ export function seedDefaultScopeForUser(user) {
     }
   );
   saveState(state);
+}
+
+export function ensureUserInState(user) {
+  if (!user || !user.id) return;
+  const state = loadState();
+  const exists = state.users.some((u) => u.id === user.id);
+  if (!exists) {
+    state.users.push({
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      organization: user.organization || '',
+      passwordHash: '',
+      createdAt: user.createdAt || new Date().toISOString(),
+    });
+    saveState(state);
+  }
+  seedDefaultScopeForUser(user);
 }
 
 export function recordAuditEvent({ userId = null, category, action, target, outcome, detail }) {

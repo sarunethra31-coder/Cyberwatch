@@ -7,17 +7,24 @@ import {
   loadState,
   saveState,
   seedDefaultScopeForUser,
+  ensureUserInState,
+  getSessionSecret,
   recordAuditEvent,
 } from './store.js';
 import {
   SESSION_COOKIE_NAME,
+  PROJECTS_COOKIE_NAME,
   hashPassword,
   verifyPassword,
-  generateSessionToken,
+  generateSessionId,
   generateApiKey,
+  verifyProjectApiKey,
   hashToken,
+  signPayload,
+  verifySignedPayload,
   parseCookies,
   setPersistentSessionCookie,
+  setProjectsSyncCookie,
   clearSessionCookie,
 } from './lib/auth.js';
 import { evaluateScopeAuthorization } from './lib/scopeGuard.js';
@@ -53,14 +60,73 @@ function getAuthenticatedSession(req) {
   const rawToken = cookies[SESSION_COOKIE_NAME];
   if (!rawToken) return null;
 
-  const tokenHash = hashToken(rawToken);
+  const secret = getSessionSecret();
   const state = loadState();
+
+  // 1. Stateless HMAC-SHA256 signed token (works across all serverless containers)
+  const signed = verifySignedPayload(rawToken, secret);
+  if (signed && signed.sid && signed.user?.id) {
+    if (state.revokedSessionIds.includes(signed.sid)) {
+      return null;
+    }
+    ensureUserInState(signed.user);
+    return {
+      user: signed.user,
+      session: {
+        id: signed.sid,
+        createdAt: signed.iat ? new Date(signed.iat).toISOString() : new Date().toISOString(),
+        expiresAt: null,
+      },
+      rawToken,
+      cookies,
+    };
+  }
+
+  // 2. Fallback for legacy random opaque session tokens on persistent disk
+  const tokenHash = hashToken(rawToken);
   const session = state.sessions.find((s) => s.tokenHash === tokenHash);
   if (!session) return null;
 
   const user = state.users.find((u) => u.id === session.userId);
   if (!user) return null;
-  return { user, session, rawToken };
+  return { user, session, rawToken, cookies };
+}
+
+function syncProjectsCookie(res, req, userId) {
+  const state = loadState();
+  const userProjects = state.projects
+    .filter((p) => p.userId === userId)
+    .slice(0, 8)
+    .map((p) => ({
+      id: p.id,
+      userId: p.userId,
+      name: p.name,
+      stack: p.stack,
+      baseUrl: p.baseUrl,
+      environment: p.environment,
+      apiKey: p.apiKey,
+      createdAt: p.createdAt,
+    }));
+  const signed = signPayload({ uid: userId, projects: userProjects }, getSessionSecret());
+  setProjectsSyncCookie(res, signed, { secure: isHttpsRequest(req) });
+}
+
+function rehydrateProjectsFromCookie(req, userId) {
+  const cookies = parseCookies(req.headers.cookie || '');
+  const raw = cookies[PROJECTS_COOKIE_NAME];
+  if (!raw) return;
+  const parsed = verifySignedPayload(raw, getSessionSecret());
+  if (!parsed || parsed.uid !== userId || !Array.isArray(parsed.projects)) return;
+
+  const state = loadState();
+  let changed = false;
+  for (const proj of parsed.projects) {
+    if (!state.projects.some((p) => p.id === proj.id)) {
+      state.projects.push(proj);
+      changed = true;
+    }
+  }
+  if (changed) saveState(state);
 }
 
 function requireAuth(req, res, next) {
@@ -69,6 +135,7 @@ function requireAuth(req, res, next) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
     return;
   }
+  rehydrateProjectsFromCookie(req, auth.user.id);
   req.user = auth.user;
   req.session = auth.session;
   next();
@@ -226,9 +293,13 @@ export function createApp() {
       createdAt: now,
     };
 
-    const rawToken = generateSessionToken();
+    const sessionId = generateSessionId();
+    const rawToken = signPayload(
+      { sid: sessionId, user: sanitizeUser(user), iat: Date.now() },
+      getSessionSecret()
+    );
     const session = {
-      id: `ses-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id: sessionId,
       userId: user.id,
       tokenHash: hashToken(rawToken),
       createdAt: now,
@@ -272,9 +343,13 @@ export function createApp() {
     }
 
     const now = new Date().toISOString();
-    const rawToken = generateSessionToken();
+    const sessionId = generateSessionId();
+    const rawToken = signPayload(
+      { sid: sessionId, user: sanitizeUser(user), iat: Date.now() },
+      getSessionSecret()
+    );
     const session = {
-      id: `ses-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id: sessionId,
       userId: user.id,
       tokenHash: hashToken(rawToken),
       createdAt: now,
@@ -309,6 +384,10 @@ export function createApp() {
       req.user = auth.user;
       const state = loadState();
       state.sessions = state.sessions.filter((s) => s.id !== auth.session.id);
+      if (!state.revokedSessionIds.includes(auth.session.id)) {
+        state.revokedSessionIds.unshift(auth.session.id);
+        state.revokedSessionIds = state.revokedSessionIds.slice(0, 500);
+      }
       saveState(state);
       recordAuditEvent({
         userId: auth.user.id,
@@ -338,7 +417,23 @@ export function createApp() {
     }
 
     const state = loadState();
-    const project = state.projects.find((p) => p.apiKey === apiKey);
+    let project = state.projects.find((p) => p.apiKey === apiKey);
+    if (!project) {
+      const verifiedKey = verifyProjectApiKey(apiKey, getSessionSecret());
+      if (verifiedKey && verifiedKey.pid && verifiedKey.uid) {
+        project = {
+          id: verifiedKey.pid,
+          userId: verifiedKey.uid,
+          name: verifiedKey.name || 'Connected Software',
+          stack: 'External App',
+          baseUrl: '',
+          environment: 'Production',
+          apiKey,
+          createdAt: new Date().toISOString(),
+        };
+        state.projects.push(project);
+      }
+    }
     if (!project) {
       res.status(403).json({ error: 'Invalid software ingestion API key.' });
       return;
@@ -449,14 +544,15 @@ export function createApp() {
     const state = loadState();
     const uid = req.user.id;
     const cleanUrl = String(baseUrl || '').trim();
+    const projectId = `prj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const project = {
-      id: `prj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: projectId,
       userId: uid,
       name: cleanName.slice(0, 80),
       stack: String(stack || 'Web / API').trim().slice(0, 60),
       baseUrl: cleanUrl.slice(0, 160),
       environment: String(environment || 'Production / Staging').trim().slice(0, 60),
-      apiKey: generateApiKey(),
+      apiKey: generateApiKey({ id: projectId, userId: uid, name: cleanName.slice(0, 80) }, getSessionSecret()),
       createdAt: new Date().toISOString(),
     };
 
@@ -492,6 +588,7 @@ export function createApp() {
     }
 
     saveState(state);
+    syncProjectsCookie(res, req, uid);
     recordAuditEvent({
       userId: uid,
       category: 'PROJECT',
@@ -511,8 +608,9 @@ export function createApp() {
       res.status(404).json({ error: 'Software project not found.' });
       return;
     }
-    project.apiKey = generateApiKey();
+    project.apiKey = generateApiKey(project, getSessionSecret());
     saveState(state);
+    syncProjectsCookie(res, req, req.user.id);
     recordAuditEvent({
       userId: req.user.id,
       category: 'PROJECT',
@@ -534,6 +632,7 @@ export function createApp() {
     const [removed] = state.projects.splice(idx, 1);
     state.ingestedLogs = state.ingestedLogs.filter((l) => l.projectId !== removed.id);
     saveState(state);
+    syncProjectsCookie(res, req, req.user.id);
     recordAuditEvent({
       userId: req.user.id,
       category: 'PROJECT',

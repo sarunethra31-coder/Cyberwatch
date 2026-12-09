@@ -263,3 +263,60 @@ test('Vercel api/index.js handler reconstructs rewritten __path URLs cleanly', a
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('Stateless signed session & projects cookies survive serverless cold-start state wipe', async () => {
+  const backup = fs.existsSync(STATE_FILE) ? fs.readFileSync(STATE_FILE, 'utf8') : null;
+  if (fs.existsSync(STATE_FILE)) fs.unlinkSync(STATE_FILE);
+
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const reg = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Cloud User',
+        email: 'cloud@example.com',
+        password: 'CloudPassword123',
+      }),
+    });
+    assert.equal(reg.status, 201);
+    const sessionCookie = extractCookieValue(reg.headers.get('set-cookie'));
+
+    const proj = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+      body: JSON.stringify({
+        name: 'StoreFront',
+        stack: 'Node.js / Express',
+        environment: 'Production',
+      }),
+    });
+    assert.equal(proj.status, 201);
+    const setCookies = proj.headers.getSetCookie ? proj.headers.getSetCookie() : [proj.headers.get('set-cookie')];
+    const projectsCookie = extractCookieValue(setCookies.find((c) => c.startsWith('sd_projects=')));
+    const combinedCookie = `${sessionCookie}; ${projectsCookie}`;
+
+    // Simulate a brand-new cold Vercel container with empty /tmp state
+    if (fs.existsSync(STATE_FILE)) fs.unlinkSync(STATE_FILE);
+
+    const projectsAfterWipe = await fetch(`${baseUrl}/api/projects`, {
+      headers: { Cookie: combinedCookie },
+    });
+    assert.equal(projectsAfterWipe.status, 200);
+    const json = await projectsAfterWipe.json();
+    assert.equal(json.projects.length, 1);
+    assert.equal(json.projects[0].name, 'StoreFront');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    if (backup !== null) {
+      fs.writeFileSync(STATE_FILE, backup, 'utf8');
+    } else if (fs.existsSync(STATE_FILE)) {
+      fs.unlinkSync(STATE_FILE);
+    }
+  }
+});
