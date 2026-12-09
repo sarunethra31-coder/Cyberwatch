@@ -17,6 +17,7 @@ import {
   SAMPLE_PHISHING_EMAILS,
 } from '../server/samples/samples.js';
 import { createApp } from '../server/index.js';
+import vercelHandler from '../api/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STATE_FILE = path.resolve(__dirname, '../data/workbench-state.json');
@@ -239,5 +240,26 @@ test('Multi-user persistent auth, software log ingestion, user isolation, and sc
     } else if (fs.existsSync(STATE_FILE)) {
       fs.unlinkSync(STATE_FILE);
     }
+  }
+});
+
+test('Vercel api/index.js handler reconstructs rewritten __path URLs cleanly', async () => {
+  const server = http.createServer((req, res) => vercelHandler(req, res));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const res = await fetch(`${baseUrl}/api/index.js?__path=health`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.status, 'operational');
+
+    const meRes = await fetch(`${baseUrl}/api/index.js?__path=auth/me`);
+    assert.equal(meRes.status, 200);
+    const meJson = await meRes.json();
+    assert.equal(meJson.authenticated, false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });
