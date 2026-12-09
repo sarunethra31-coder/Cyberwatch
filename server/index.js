@@ -140,8 +140,13 @@ function recordWorkbenchHttpLog(req, res, next) {
   next();
 }
 
+function isHttpsRequest(req) {
+  return Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
+}
+
 export function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(securityHeadersMiddleware);
   app.use(express.json({ limit: '2mb' }));
@@ -174,7 +179,7 @@ export function createApp() {
       return;
     }
     // Refresh persistent cookie so browser never expires the login until explicit logout
-    setPersistentSessionCookie(res, auth.rawToken);
+    setPersistentSessionCookie(res, auth.rawToken, { secure: isHttpsRequest(req) });
     res.json({
       authenticated: true,
       user: sanitizeUser(auth.user),
@@ -245,7 +250,7 @@ export function createApp() {
       detail: 'Created user workspace and issued persistent session (valid until logout).',
     });
 
-    setPersistentSessionCookie(res, rawToken);
+    setPersistentSessionCookie(res, rawToken, { secure: isHttpsRequest(req) });
     req.user = user;
     res.status(201).json({
       authenticated: true,
@@ -289,7 +294,7 @@ export function createApp() {
       detail: 'Signed in with persistent session (active until Log Out).',
     });
 
-    setPersistentSessionCookie(res, rawToken);
+    setPersistentSessionCookie(res, rawToken, { secure: isHttpsRequest(req) });
     req.user = user;
     res.json({
       authenticated: true,
@@ -314,7 +319,7 @@ export function createApp() {
         detail: 'Explicit user logout; persistent session revoked.',
       });
     }
-    clearSessionCookie(res);
+    clearSessionCookie(res, { secure: isHttpsRequest(req) });
     res.json({ ok: true });
   });
 
@@ -950,8 +955,9 @@ export function createApp() {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const PORT = Number(process.env.PORT) || 4100;
+  const HOST = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
   const app = createApp();
-  app.listen(PORT, '127.0.0.1', () => {
-    console.log(`CyberWatch Cybersecurity Workbench listening on http://127.0.0.1:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`CyberWatch Cybersecurity Workbench listening on http://${HOST}:${PORT}`);
   });
 }

@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "Authorized Cybersecurity Operations & Assessment Workbench — Capstone Project",
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "dev:server": "node server/index.js",
     "dev:client": "vite",

@@ -9,7 +9,12 @@ export async function apiRequest(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || `Request failed with status ${res.status}`);
+    const message =
+      data.error ||
+      (res.status === 404
+        ? 'API endpoint not found (404). This app requires the Node.js backend running (deploy on Render/Railway, or Vercel with the /api serverless handler—not static-only GitHub Pages).'
+        : `Request failed with status ${res.status}`);
+    const err = new Error(message);
     err.status = res.status;
     err.data = data;
     throw err;

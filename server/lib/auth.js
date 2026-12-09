@@ -48,19 +48,21 @@ export function parseCookies(cookieHeader) {
   return cookies;
 }
 
-export function setPersistentSessionCookie(res, token, maxAgeMs = SESSION_COOKIE_MAX_AGE_MS) {
+export function setPersistentSessionCookie(res, token, { maxAgeMs = SESSION_COOKIE_MAX_AGE_MS, secure = false } = {}) {
   const maxAgeSec = Math.floor(maxAgeMs / 1000);
   const expires = new Date(Date.now() + maxAgeMs).toUTCString();
+  const secureFlag = secure ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}; Expires=${expires}`
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=${maxAgeSec}; Expires=${expires}`
   );
 }
 
-export function clearSessionCookie(res) {
+export function clearSessionCookie(res, { secure = false } = {}) {
+  const secureFlag = secure ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`
   );
 }
 

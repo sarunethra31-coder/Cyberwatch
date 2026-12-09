@@ -1,9 +1,13 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.resolve(__dirname, '../data');
+const DEFAULT_DATA_DIR = path.resolve(__dirname, '../data');
+const DATA_DIR =
+  process.env.DATA_DIR ||
+  (process.env.VERCEL ? path.join(os.tmpdir(), 'cyberwatch-data') : DEFAULT_DATA_DIR);
 const STATE_FILE = path.join(DATA_DIR, 'workbench-state.json');
 
 function createInitialState() {
