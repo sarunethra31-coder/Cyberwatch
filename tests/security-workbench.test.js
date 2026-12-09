@@ -250,12 +250,12 @@ test('Vercel api/index.js handler reconstructs rewritten __path URLs cleanly', a
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    const res = await fetch(`${baseUrl}/api/index.js?__path=health`);
+    const res = await fetch(`${baseUrl}/api/index?__path=health`);
     assert.equal(res.status, 200);
     const json = await res.json();
     assert.equal(json.status, 'operational');
 
-    const meRes = await fetch(`${baseUrl}/api/index.js?__path=auth/me`);
+    const meRes = await fetch(`${baseUrl}/api/index?__path=auth/me`);
     assert.equal(meRes.status, 200);
     const meJson = await meRes.json();
     assert.equal(meJson.authenticated, false);

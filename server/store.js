@@ -5,9 +5,23 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DATA_DIR = path.resolve(__dirname, '../data');
-const DATA_DIR =
-  process.env.DATA_DIR ||
-  (process.env.VERCEL ? path.join(os.tmpdir(), 'cyberwatch-data') : DEFAULT_DATA_DIR);
+const TMP_DATA_DIR = path.join(os.tmpdir(), 'cyberwatch-data');
+
+function resolveWritableDataDir() {
+  if (process.env.DATA_DIR) return process.env.DATA_DIR;
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) return TMP_DATA_DIR;
+  try {
+    if (!fs.existsSync(DEFAULT_DATA_DIR)) {
+      fs.mkdirSync(DEFAULT_DATA_DIR, { recursive: true });
+    }
+    fs.accessSync(DEFAULT_DATA_DIR, fs.constants.W_OK);
+    return DEFAULT_DATA_DIR;
+  } catch {
+    return TMP_DATA_DIR;
+  }
+}
+
+const DATA_DIR = resolveWritableDataDir();
 const STATE_FILE = path.join(DATA_DIR, 'workbench-state.json');
 
 function createInitialState() {
