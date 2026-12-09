@@ -1,0 +1,110 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = path.resolve(__dirname, '../data');
+const STATE_FILE = path.join(DATA_DIR, 'workbench-state.json');
+
+function createInitialState() {
+  return {
+    users: [],
+    sessions: [],
+    projects: [],
+    ingestedLogs: [],
+    authorizedScope: [],
+    vulnerabilities: [],
+    logAnalyses: [],
+    auditEvents: [],
+  };
+}
+
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+export function loadState() {
+  ensureDataDir();
+  if (!fs.existsSync(STATE_FILE)) {
+    const initial = createInitialState();
+    saveState(initial);
+    return initial;
+  }
+  try {
+    const raw = fs.readFileSync(STATE_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      users: Array.isArray(parsed.users) ? parsed.users : [],
+      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      projects: Array.isArray(parsed.projects) ? parsed.projects : [],
+      ingestedLogs: Array.isArray(parsed.ingestedLogs) ? parsed.ingestedLogs : [],
+      authorizedScope: Array.isArray(parsed.authorizedScope) ? parsed.authorizedScope : [],
+      vulnerabilities: Array.isArray(parsed.vulnerabilities) ? parsed.vulnerabilities : [],
+      logAnalyses: Array.isArray(parsed.logAnalyses) ? parsed.logAnalyses : [],
+      auditEvents: Array.isArray(parsed.auditEvents) ? parsed.auditEvents : [],
+    };
+  } catch {
+    const fallback = createInitialState();
+    saveState(fallback);
+    return fallback;
+  }
+}
+
+export function saveState(state) {
+  ensureDataDir();
+  const tmpFile = `${STATE_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf8');
+  fs.renameSync(tmpFile, STATE_FILE);
+}
+
+export function seedDefaultScopeForUser(user) {
+  const state = loadState();
+  const now = new Date().toISOString();
+  state.authorizedScope.push(
+    {
+      id: `scope-${user.id}-loopback`,
+      userId: user.id,
+      target: 'http://127.0.0.1:4100',
+      host: '127.0.0.1',
+      environment: 'Local Loopback (127.0.0.1)',
+      owner: user.name,
+      attested: true,
+      protected: true,
+      addedAt: now,
+      notes: 'Default local loopback target for owned services.',
+    },
+    {
+      id: `scope-${user.id}-localhost`,
+      userId: user.id,
+      target: 'http://localhost:3000',
+      host: 'localhost',
+      environment: 'Localhost Development App',
+      owner: user.name,
+      attested: true,
+      protected: false,
+      addedAt: now,
+      notes: 'Default localhost environment for local app testing.',
+    }
+  );
+  saveState(state);
+}
+
+export function recordAuditEvent({ userId = null, category, action, target, outcome, detail }) {
+  const state = loadState();
+  const entry = {
+    id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    userId,
+    timestamp: new Date().toISOString(),
+    category,
+    action,
+    target: target || '-',
+    outcome,
+    detail,
+  };
+  state.auditEvents.unshift(entry);
+  state.auditEvents = state.auditEvents.slice(0, 500);
+  saveState(state);
+  return entry;
+}
